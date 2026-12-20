@@ -7,12 +7,15 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$(mktemp -d)}"
 export TZ=Europe/Vienna
 if [ ! -f "$WORK/station/weewx.conf" ]; then
+  echo "--- Station anlegen ($WORK/station) ---"
   weectl station create "$WORK/station" --no-prompt --driver=weewx.drivers.simulator \
     --location="Test" --altitude=189,meter --latitude=48.3856 --longitude=16.2106 --units=us --register=n >/dev/null
   # Logging auf die Konsole (im Container/CI gibt es kein syslog)
   python -c "import configobj,sys; c=configobj.ConfigObj(sys.argv[1], encoding='utf-8'); c.setdefault('Logging', {}).setdefault('root', {})['handlers']=['console']; c.write()" "$WORK/station/weewx.conf"
+  echo "--- Testdaten ---"
   python "$HERE/seed.py" "$WORK/station/weewx.conf"
 fi
+echo "--- Prüfung ---"
 python "$HERE/check_extremes.py" "$WORK/station/weewx.conf"
 echo "--- Installer ---"
 weectl extension install "$HERE/.." --config="$WORK/station/weewx.conf" --yes >/dev/null
