@@ -5,6 +5,7 @@
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$(mktemp -d)}"
+mkdir -p "$WORK"
 export TZ=Europe/Vienna
 if [ ! -f "$WORK/station/weewx.conf" ]; then
   echo "--- Station anlegen ($WORK/station) ---"
