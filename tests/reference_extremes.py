@@ -7,19 +7,20 @@ date of the record time). Used by check_extremes.py to verify climate_extremes.
 import datetime
 from collections import defaultdict
 
-TEMP_THRESHOLD_F_TROP = 68
-TEMP_THRESHOLD_F_HOT = 30.0 * 9 / 5 + 32
-MIN_STREAK_LEN = 3
 LOOKBACK_DAYS = 30
 
 
-def fmt_temp_c(temp_f):
-    temp_c = round((temp_f - 32) * 5 / 9, 1)
-    return f"{temp_c:.1f}".replace(".", ",")
-
-
-def reference(rows, now_ts):
+def reference(rows, now_ts, hot_c=30.0, trop_c=20.0, min_len=3, night=(22, 6),
+              date_format="%d.%m.%Y", sep=","):
     """rows: [(dateTime, outTemp_F)] of all records with outTemp, ascending."""
+    TEMP_THRESHOLD_F_TROP = trop_c * 9 / 5 + 32
+    TEMP_THRESHOLD_F_HOT = hot_c * 9 / 5 + 32
+    MIN_STREAK_LEN = min_len
+
+    def fmt_temp_c(temp_f):
+        temp_c = round((temp_f - 32) * 5 / 9, 1)
+        return f"{temp_c:.1f}".replace(".", sep)
+
     rows = [(ts, t) for ts, t in rows if ts <= now_ts]
     now = datetime.datetime.fromtimestamp(now_ts)
     today = now.date()
@@ -28,13 +29,13 @@ def reference(rows, now_ts):
 
     # --- tropical nights ---
     start_day = local_date(rows[0][0])
-    end_day = today if now.time() >= datetime.time(6, 0) else today - datetime.timedelta(days=1)
+    end_day = today if now.time() >= datetime.time(night[1], 0) else today - datetime.timedelta(days=1)
     tropnight = []  # (night_date, min_temp, is_trop)
     day = start_day
     while day <= end_day:
         d = datetime.datetime.combine(day, datetime.time())
-        s = int((d - datetime.timedelta(days=1)).replace(hour=22).timestamp())
-        e = int(d.replace(hour=6).timestamp())
+        s = int((d - datetime.timedelta(days=1)).replace(hour=night[0]).timestamp())
+        e = int(d.replace(hour=night[1]).timestamp())
         vals = [t for ts, t in rows if s < ts < e]
         if vals:
             tropnight.append((day, min(vals), 1 if min(vals) >= TEMP_THRESHOLD_F_TROP else 0))
@@ -82,12 +83,12 @@ def reference(rows, now_ts):
     warmest_night = {"date": None, "temp_c": None}
     if tropnight:
         n = max(tropnight, key=lambda x: x[1])  # first maximum = earliest night on a tie
-        warmest_night = {"date": n[0].strftime("%d.%m.%Y"), "temp_c": fmt_temp_c(n[1])}
+        warmest_night = {"date": n[0].strftime(date_format), "temp_c": fmt_temp_c(n[1])}
 
     longest_heatwave = {"start_date": None, "end_date": None, "length_days": None, "max_temp_c": None}
     if events:
         e = sorted(events, key=lambda x: (-x[2], -x[3]))[0]
-        longest_heatwave = {"start_date": e[0].strftime("%d.%m.%Y"), "end_date": e[1].strftime("%d.%m.%Y"),
+        longest_heatwave = {"start_date": e[0].strftime(date_format), "end_date": e[1].strftime(date_format),
                             "length_days": e[2], "max_temp_c": fmt_temp_c(e[3])}
 
     current = {"active": False, "start_date": None, "length_days": None, "max_temp_c": None, "today_included": False}
@@ -106,7 +107,7 @@ def reference(rows, now_ts):
     if total >= MIN_STREAK_LEN:
         vals = [m for _, m in confirmed] + ([today_max] if today_hot else [])
         start = confirmed[-1][0] if confirmed else today
-        current = {"active": True, "start_date": start.strftime("%d.%m.%Y"), "length_days": total,
+        current = {"active": True, "start_date": start.strftime(date_format), "length_days": total,
                    "max_temp_c": fmt_temp_c(max(vals)), "today_included": today_hot}
 
     return {"trop": trop, "heatwave_count": heatwave_count, "warmest_night": warmest_night,

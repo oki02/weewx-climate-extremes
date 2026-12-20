@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Patrick Okermüller – GPL-3.0-or-later, see LICENSE
 from weecfg.extension import ExtensionInstaller
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def loader():

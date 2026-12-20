@@ -15,7 +15,8 @@ Two search list extensions for Cheetah skins (skin.conf, section [CheetahGenerat
 Everything is computed through the regular weewx database connection (SQLite or MySQL/MariaDB):
 no passwords, no extra tables, no cron jobs.
 
-Definitions (ClimateExtremes):
+Definitions (ClimateExtremes; thresholds, night window and output format can be changed in
+skin.conf, section [ClimateExtremes], see class Settings and the README):
   Hot day           Calendar day (local time, [00:00, 24:00)) with MAX(outTemp) >= 30 °C.
   Heatwave          >= 3 consecutive hot days (a day without data breaks the run).
                     Only completed days (up to yesterday). Year = year of the first day.
@@ -63,14 +64,85 @@ import weewx.units
 from weewx.cheetahgenerator import SearchList
 from weewx.units import ValueHelper, ValueTuple
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 log = logging.getLogger(__name__)
 
-HOT_C = 30.0
-TROPICAL_C = 20.0
-MIN_STREAK_LEN = 3
-LOOKBACK_DAYS = 30
+LOOKBACK_DAYS = 30  # a current heatwave is followed back at most this many days
+
+
+class Settings:
+    """Thresholds and output format; defaults match the definitions in the module docstring.
+
+    Set in skin.conf, section [ClimateExtremes] (see README):
+      hot_day = 30            # °C, or e.g. "86, degree_F"
+      tropical_night = 20     # °C, or e.g. "68, degree_F"
+      heatwave_min_days = 3
+      night_start = 22        # hour on the previous evening (12..23)
+      night_end = 6           # hour in the morning (1..12)
+      date_format = %d.%m.%Y  # formatted tags only
+      decimal_separator = ,   # formatted tags only
+    """
+
+    def __init__(self, hot_day_c=30.0, tropical_night_c=20.0, heatwave_min_days=3,
+                 night_start=22, night_end=6, date_format="%d.%m.%Y", decimal_separator=","):
+        if not 12 <= night_start <= 23 or not 1 <= night_end <= 12:
+            raise ValueError("night_start must be 12..23 and night_end 1..12")
+        if heatwave_min_days < 1:
+            raise ValueError("heatwave_min_days must be >= 1")
+        self.hot_day_c = float(hot_day_c)
+        self.tropical_night_c = float(tropical_night_c)
+        self.heatwave_min_days = int(heatwave_min_days)
+        self.night_start = int(night_start)
+        self.night_end = int(night_end)
+        self.date_format = date_format
+        self.decimal_separator = decimal_separator
+
+    @property
+    def night_kind(self):
+        """Cache key of the night minimum; depends on the night window."""
+        if (self.night_start, self.night_end) == (22, 6):
+            return "night_min"
+        return "night_min_%d_%d" % (self.night_start, self.night_end)
+
+    def fmt_temp(self, temp_c):
+        return ("%.1f" % temp_c).replace(".", self.decimal_separator)
+
+    def fmt_date(self, day):
+        return day.strftime(self.date_format)
+
+    @classmethod
+    def from_skin(cls, opts):
+        """Settings from the [ClimateExtremes] section; invalid values are logged and ignored."""
+        def temp_c(value, default):
+            if value is None:
+                return default
+            if isinstance(value, (list, tuple)):
+                return weewx.units.convert((float(value[0]), value[1], "group_temperature"), "degree_C")[0]
+            return float(value)
+
+        kwargs = {}
+        for key, name, conv in (("hot_day", "hot_day_c", lambda v: temp_c(v, 30.0)),
+                                ("tropical_night", "tropical_night_c", lambda v: temp_c(v, 20.0)),
+                                ("heatwave_min_days", "heatwave_min_days", int),
+                                ("night_start", "night_start", int), ("night_end", "night_end", int),
+                                ("date_format", "date_format", str),
+                                ("decimal_separator", "decimal_separator",
+                                 # an unquoted "," is read by configobj as a list
+                                 lambda v: "," if isinstance(v, (list, tuple)) else str(v))):
+            if key in opts:
+                try:
+                    kwargs[name] = conv(opts[key])
+                except Exception as e:
+                    log.error("climate_extremes: invalid %s = %r (%s), using the default", key, opts[key], e)
+        try:
+            return cls(**kwargs)
+        except ValueError as e:
+            log.error("climate_extremes: %s, using the defaults", e)
+            return cls()
+
+
+DEFAULTS = Settings()
 
 # Cache of completed days/nights; lives as long as the process (weewxd or weectl).
 # Key: (database id, kind, date) -> value in database units
@@ -94,10 +166,10 @@ def _load_disk(path, db_id, unit):
         if data.get("version") != _DISK_VERSION:
             return
         entry = data.get("entries", {}).get(_disk_key(db_id, unit), {})
-        for day, v in entry.get("day_max", {}).items():
-            _CACHE.setdefault((db_id, "day_max", datetime.date.fromisoformat(day)), v)
-        for day, v in entry.get("night_min", {}).items():
-            _CACHE.setdefault((db_id, "night_min", datetime.date.fromisoformat(day)), tuple(v))
+        for kind, values in entry.items():
+            for day, v in values.items():
+                _CACHE.setdefault((db_id, kind, datetime.date.fromisoformat(day)),
+                                  tuple(v) if kind.startswith("night_min") else v)
     except FileNotFoundError:
         pass
     except Exception as e:  # broken file: simply recompute
@@ -116,10 +188,10 @@ def _save_disk(path, db_id, unit):
                 data = {}
         except Exception:
             data = {}
-        entry = {"day_max": {}, "night_min": {}}
+        entry = {}
         for (dbid, kind, day), v in _CACHE.items():
             if dbid == db_id:
-                entry[kind][day.isoformat()] = list(v) if isinstance(v, tuple) else v
+                entry.setdefault(kind, {})[day.isoformat()] = list(v) if isinstance(v, tuple) else v
         data = {"version": _DISK_VERSION, "entries": dict(data.get("entries", {}), **{_disk_key(db_id, unit): entry})}
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".climate_extremes.")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -143,15 +215,10 @@ def _at_ts(day, hour):
     return int(time.mktime(datetime.datetime.combine(day, datetime.time(hour)).timetuple()))
 
 
-def _fmt_de(temp_c):
-    """One decimal, comma as decimal separator (German format)."""
-    return f"{temp_c:.1f}".replace(".", ",")
-
-
-def find_heatwaves(days):
+def find_heatwaves(days, min_len=3):
     """Heatwaves from [(date, is_hot_day, day_max)] (sorted ascending).
 
-    Returns [(start, end, length, max)].
+    Returns [(start, end, length, max)] of runs with at least min_len hot days.
     """
     events = []
     start = end = cur_max = None
@@ -163,7 +230,7 @@ def find_heatwaves(days):
             length += 1
             cur_max = max(cur_max, day_max)
         else:
-            if length >= MIN_STREAK_LEN:
+            if length >= min_len:
                 events.append((start, end, length, cur_max))
             if hot:
                 start = end = day
@@ -172,7 +239,7 @@ def find_heatwaves(days):
             else:
                 start = end = cur_max = None
                 length = 0
-    if length >= MIN_STREAK_LEN:
+    if length >= min_len:
         events.append((start, end, length, cur_max))
     return events
 
@@ -182,16 +249,17 @@ def find_heatwaves(days):
 # --------------------------------------------------------------------------
 
 class _Calculator:
-    def __init__(self, dbm, now_ts):
+    def __init__(self, dbm, now_ts, settings=DEFAULTS):
         self.dbm = dbm
+        self.settings = settings
         self.now_ts = now_ts
         self.today = datetime.date.fromtimestamp(now_ts)
         self.db_id = (getattr(dbm, "database_name", None), dbm.table_name)
 
         unit = weewx.units.getStandardUnitType(dbm.std_unit_system, "outTemp")[0]
         self.unit = unit
-        self.hot = self._from_c(HOT_C)
-        self.tropical = self._from_c(TROPICAL_C)
+        self.hot = self._from_c(settings.hot_day_c)
+        self.tropical = self._from_c(settings.tropical_night_c)
 
         # Pre-filter: maximum per local calendar day from the daily summary
         self.summary_max = {}
@@ -225,11 +293,11 @@ class _Calculator:
             (start, stop))[0])
 
     def night_min(self, day):
-        """(MIN(outTemp), count) in (D-1 22:00, D 06:00)."""
-        start = _at_ts(day - datetime.timedelta(days=1), 22)
-        stop = _at_ts(day, 6)
+        """(MIN(outTemp), count) in (D-1 night_start, D night_end), default (D-1 22:00, D 06:00)."""
+        start = _at_ts(day - datetime.timedelta(days=1), self.settings.night_start)
+        stop = _at_ts(day, self.settings.night_end)
         complete = day < self.today - datetime.timedelta(days=1)
-        return self._cached("night_min", day, complete, lambda: tuple(self.dbm.getSql(
+        return self._cached(self.settings.night_kind, day, complete, lambda: tuple(self.dbm.getSql(
             "SELECT MIN(outTemp), COUNT(*) FROM archive WHERE dateTime > ? AND dateTime < ? AND outTemp IS NOT NULL",
             (start, stop))))
 
@@ -259,7 +327,7 @@ class _Calculator:
         for day in sorted(d for d in all_days if d <= yesterday):
             hot, mx = self.is_hot(day)
             days.append((day, hot, mx))
-        return find_heatwaves(days)
+        return find_heatwaves(days, self.settings.heatwave_min_days)
 
     def current_heatwave(self):
         confirmed = []
@@ -273,7 +341,7 @@ class _Calculator:
 
         today_hot, today_max = self.is_hot(self.today)
         total = len(confirmed) + (1 if today_hot else 0)
-        if total < MIN_STREAK_LEN:
+        if total < self.settings.heatwave_min_days:
             return None
         values = [mx for _, mx in confirmed] + ([today_max] if today_hot else [])
         return {
@@ -293,7 +361,7 @@ class _Calculator:
         if not self.summary_max:
             return {}, None
         first = min(self.summary_max)
-        last = self.today if self.now_ts >= _at_ts(self.today, 6) else self.today - datetime.timedelta(days=1)
+        last = self.today if self.now_ts >= _at_ts(self.today, self.settings.night_end) else self.today - datetime.timedelta(days=1)
 
         candidates = []
         day = first
@@ -323,9 +391,9 @@ class _Calculator:
         return count, warmest
 
 
-def compute(dbm, now_ts, cache_file=None):
+def compute(dbm, now_ts, cache_file=None, settings=DEFAULTS):
     """Compute all values. Returns the search list dict."""
-    calc = _Calculator(dbm, now_ts)
+    calc = _Calculator(dbm, now_ts, settings)
     _load_disk(cache_file, calc.db_id, calc.unit)
     cached_before = len(_CACHE)
     nights, warmest = calc.nights()
@@ -354,16 +422,16 @@ def compute(dbm, now_ts, cache_file=None):
                              "max_temp_c": None, "today_included": False},
     }
     if warmest:
-        legacy["warmest_night"] = {"date": warmest[1].strftime("%d.%m.%Y"), "temp_c": _fmt_de(round(c(warmest[0]), 1))}
+        legacy["warmest_night"] = {"date": settings.fmt_date(warmest[1]), "temp_c": settings.fmt_temp(round(c(warmest[0]), 1))}
     if longest:
         legacy["longest_heatwave"] = {
-            "start_date": longest[0].strftime("%d.%m.%Y"), "end_date": longest[1].strftime("%d.%m.%Y"),
-            "length_days": longest[2], "max_temp_c": _fmt_de(round(c(longest[3]), 1)),
+            "start_date": settings.fmt_date(longest[0]), "end_date": settings.fmt_date(longest[1]),
+            "length_days": longest[2], "max_temp_c": settings.fmt_temp(round(c(longest[3]), 1)),
         }
     if current:
         legacy["current_heatwave"] = {
-            "active": True, "start_date": current["start"].strftime("%d.%m.%Y"),
-            "length_days": current["days"], "max_temp_c": _fmt_de(round(c(current["max"]), 1)),
+            "active": True, "start_date": settings.fmt_date(current["start"]),
+            "length_days": current["days"], "max_temp_c": settings.fmt_temp(round(c(current["max"]), 1)),
             "today_included": current["today_included"],
         }
 
@@ -469,6 +537,7 @@ class ClimateExtremes(SearchList):
         self._stop = None
         opts = generator.skin_dict.get("ClimateExtremes", {}) if hasattr(generator, "skin_dict") else {}
         self._cache_file = opts.get("cache_file") or _default_cache_file(getattr(generator, "config_dict", {}))
+        self._settings = Settings.from_skin(opts)
 
     def get_extension_list(self, timespan, db_lookup):
         # Called once per template: compute only once per report time, and only when a
@@ -479,7 +548,7 @@ class ClimateExtremes(SearchList):
             def load():
                 t0 = time.time()
                 try:
-                    result = compute(db_lookup(), stop, self._cache_file)
+                    result = compute(db_lookup(), stop, self._cache_file, self._settings)
                     log.debug("climate_extremes: computed in %.2f s", time.time() - t0)
                     return result
                 except Exception as e:  # never abort the whole report

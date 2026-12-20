@@ -23,7 +23,7 @@ Die formatierten Tags liefern deutsche Zahlen- und Datumsformate (siehe unten).
 ## Installation
 
 ```sh
-weectl extension install https://github.com/oki02/weewx-climate-extremes/archive/refs/tags/v1.0.0.zip
+weectl extension install https://github.com/oki02/weewx-climate-extremes/archive/refs/tags/v1.1.0.zip
 ```
 
 Then add the extensions to your skin's `skin.conf`:
@@ -46,13 +46,14 @@ Uninstall: `weectl extension uninstall climate-extremes`
 | Current heatwave | Hot days counted back from yesterday, plus today if today's maximum so far is already ≥ 30 °C; active from 3 days on |
 | Tropical night | Minimum temperature between 22:00 and 06:00 (boundaries excluded) ≥ 20 °C; counts once 06:00 is reached; the year is the year of the morning |
 
-The thresholds are fixed in this version.
+These are the defaults. Thresholds, night window and output format can be changed, see
+[Configuration](#configuration).
 
 ## Tags
 
 ### `ClimateExtremes`
 
-Formatted values (German format: decimal comma, dates as `DD.MM.YYYY`):
+Formatted values (default: decimal comma and dates as `DD.MM.YYYY`, see [Configuration](#configuration)):
 
 | Tag | Content |
 |---|---|
@@ -104,16 +105,33 @@ Warmest night: 14.07.2025, 23,3 °C
 Last rain: 2026-07-14 17:55 (0 days, 20 hours, 5 minutes)
 ```
 
-## Cache
+## Configuration
 
-Values of completed days are stored in `climate_extremes_cache.json` in the `SQLITE_ROOT`
-directory of WeeWX (otherwise `WEEWX_ROOT` or the temp directory). Delete it to recompute
-everything once. To use another location, add to `skin.conf`:
+All settings are optional and go into the `skin.conf` of the skin that uses the tags:
 
 ```ini
 [ClimateExtremes]
+    hot_day = 30               # hot day: maximum >= this (°C)
+    tropical_night = 20        # tropical night: night minimum >= this (°C)
+    heatwave_min_days = 3      # consecutive hot days for a heatwave
+    night_start = 22           # night window: from this hour on the previous evening (12-23) ...
+    night_end = 6              # ... to this hour in the morning (1-12), boundaries excluded
+    date_format = %d.%m.%Y     # formatted tags only
+    decimal_separator = ,      # formatted tags only
     cache_file = /var/lib/weewx/climate_extremes_cache.json
 ```
+
+Temperatures can also be given with a unit, e.g. `hot_day = 86, degree_F`. Invalid values are
+logged and replaced by the default. `$extremes` always uses °C and ISO dates.
+
+Example for an English skin: `date_format = %Y-%m-%d` and `decimal_separator = .`
+
+## Cache
+
+Values of completed days are stored in `climate_extremes_cache.json` in the `SQLITE_ROOT`
+directory of WeeWX (otherwise `WEEWX_ROOT` or the temp directory), or in `cache_file` (see
+[Configuration](#configuration)). Delete it to recompute everything once. Changing the thresholds
+does not require deleting it.
 
 ## Tests
 
@@ -124,7 +142,7 @@ docker build -f tests/Dockerfile -t climate-extremes-test . && docker run --rm c
 
 The tests create a simulator station with fixed test data (heatwaves, a data gap, values exactly
 at 22:00 and 06:00, a heatwave in progress) and compare the results with a brute-force reference
-implementation. They also install the extension from a zip, render the example above and
+implementation, with the default and with custom settings. They also install the extension from a zip, render the example above and
 uninstall it again.
 
 ## Issues

@@ -86,6 +86,45 @@ def main():
             expect[f"last rain ({label})"] = climate_extremes.last_rain_ts(db, now) == want
         expect["last rain before start of data: None"] = climate_extremes.last_rain_ts(db, ts(2024, 12, 1, 0, 0)) is None
 
+        # Custom settings (skin.conf [ClimateExtremes]) against the reference with the same parameters
+        custom = climate_extremes.Settings(hot_day_c=25, tropical_night_c=18, heatwave_min_days=2,
+                                           night_start=20, night_end=7, date_format="%Y-%m-%d",
+                                           decimal_separator=".")
+        for label, now in NOWS.items():
+            now = now or db.lastGoodStamp()
+            climate_extremes._CACHE.clear()
+            new = climate_extremes.compute(db, now, settings=custom)
+            ref = reference(rows, now, hot_c=25, trop_c=18, min_len=2, night=(20, 7),
+                            date_format="%Y-%m-%d", sep=".")
+            expect[f"custom settings ({label})"] = all(new[k] == ref[k] for k in LEGACY_KEYS)
+        # Same cache shared by default and custom night windows must not mix up values
+        climate_extremes._CACHE.clear()
+        climate_extremes.compute(db, db.lastGoodStamp(), settings=custom)
+        mixed = climate_extremes.compute(db, db.lastGoodStamp())
+        expect["default and custom night window in one cache"] = all(
+            mixed[k] == reference(rows, db.lastGoodStamp())[k] for k in LEGACY_KEYS)
+        # Disk cache: write with both night windows, then start "fresh" (new process) from the file
+        import tempfile
+        cache = os.path.join(tempfile.mkdtemp(), "climate_extremes_cache.json")
+        climate_extremes._CACHE.clear(); climate_extremes._disk_loaded.clear()
+        first = climate_extremes.compute(db, db.lastGoodStamp(), cache)
+        first_custom = climate_extremes.compute(db, db.lastGoodStamp(), cache, custom)
+        climate_extremes._CACHE.clear(); climate_extremes._disk_loaded.clear()
+        again = climate_extremes.compute(db, db.lastGoodStamp(), cache)
+        again_custom = climate_extremes.compute(db, db.lastGoodStamp(), cache, custom)
+        expect["disk cache: same results after reload (default and custom)"] = (
+            os.path.getsize(cache) > 0 and first == again and first_custom == again_custom)
+        # Reading settings from skin.conf
+        S = climate_extremes.Settings.from_skin
+        expect["skin.conf: hot_day = 86, degree_F"] = abs(S({"hot_day": ["86", "degree_F"]}).hot_day_c - 30) < 1e-9
+        expect["skin.conf: invalid values fall back to defaults"] = (
+            S({"night_start": "5", "heatwave_min_days": "x"}).night_start == 22
+            and S({"heatwave_min_days": "x"}).heatwave_min_days == 3)
+        import configobj
+        expect["skin.conf: unquoted decimal_separator = , works"] = S(
+            configobj.ConfigObj(["decimal_separator = ,"])).decimal_separator == ","
+        expect["skin.conf: night window 18-8"] = S({"night_start": "18", "night_end": "8"}).night_kind == "night_min_18_8"
+
         for name, ok in expect.items():
             print(("✓ " if ok else "✗ ") + name)
             failed += 0 if ok else 1

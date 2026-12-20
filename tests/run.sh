@@ -30,7 +30,7 @@ import os, sys, zipfile
 src, out = os.path.abspath(sys.argv[1]), sys.argv[2]
 with zipfile.ZipFile(out, "w") as z:
     for f in ("install.py", "bin/user/climate_extremes.py", "README.md", "CHANGELOG.md", "LICENSE"):
-        z.write(os.path.join(src, f), "weewx-climate-extremes-1.0.0/" + f)
+        z.write(os.path.join(src, f), "weewx-climate-extremes-1.1.0/" + f)
 PY
 weectl extension install "$ZIP" --config="$CONF" --yes >/dev/null 2>&1
 test -f "$WORK/station/bin/user/climate_extremes.py" && ok "weectl extension install <zip>" || fail "weectl extension install <zip>"
@@ -45,6 +45,14 @@ grep -q "^Heatwave: day 4, max so far 36,8 °C" "$WORK/out/example.txt" \
   && grep -q "^Longest heatwave: 08.07.2025 – 14.07.2025 (7 days)" "$WORK/out/example.txt" \
   && grep -q "^Last rain: 2026-07-14 17:55" "$WORK/out/example.txt" \
   && ok "template output as expected" || fail "unexpected template output"
+
+echo "--- settings in skin.conf ---"
+printf '[ClimateExtremes]\n    date_format = %%Y-%%m-%%d\n    decimal_separator = .\n    heatwave_min_days = 5\n' >> "$WORK/station/skins/ClimateTest/skin.conf"
+weectl report run --config="$CONF" ClimateTest >/dev/null 2>&1
+grep -q "^Longest heatwave: 2025-07-08 – 2025-07-14 (7 days)" "$WORK/out/example.txt" \
+  && grep -q "^Warmest night: 2025-07-14, 23.3 °C" "$WORK/out/example.txt" \
+  && grep -q "^Heatwaves per year: {'2025': 1, '2026': 0}" "$WORK/out/example.txt" \
+  && ok "date_format, decimal_separator, heatwave_min_days from skin.conf" || { cat "$WORK/out/example.txt"; fail "settings from skin.conf"; }
 
 echo "--- uninstall ---"
 weectl extension uninstall climate-extremes --config="$CONF" --yes >/dev/null 2>&1
