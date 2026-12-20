@@ -145,10 +145,13 @@ at 22:00 and 06:00, a heatwave in progress) and compare the results with a brute
 implementation, with the default and with custom settings. They also install the extension from a zip, render the example above and
 uninstall it again.
 
-## Issues
+## Issues and contributions
 
 Please report problems and ideas at
 [github.com/oki02/weewx-climate-extremes/issues](https://github.com/oki02/weewx-climate-extremes/issues).
+
+Pull requests are welcome! For larger changes, please open an issue first so we can discuss the
+approach. Please run the tests (`sh tests/run.sh` or the Docker command above) before submitting.
 
 ## License
 
