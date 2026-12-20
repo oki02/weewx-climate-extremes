@@ -1,5 +1,5 @@
-# Installer für weewx: weectl extension install <Ordner oder Zip dieses Repos>
-# Copyright (C) 2026 Patrick Okermüller – GPL-3.0-or-later, siehe LICENSE
+# Installer for weewx: weectl extension install <directory, zip or URL of this repository>
+# Copyright (C) 2026 Patrick Okermüller – GPL-3.0-or-later, see LICENSE
 from weecfg.extension import ExtensionInstaller
 
 VERSION = "1.0.0"
@@ -14,7 +14,7 @@ class ClimateExtremesInstaller(ExtensionInstaller):
         super().__init__(
             version=VERSION,
             name="climate-extremes",
-            description="Hitzetage, Hitzewellen, Tropennächte und letzter Regen als Cheetah-Tags",
+            description="Hot days, heatwaves, tropical nights and last rain as Cheetah tags",
             author="Patrick Okermüller",
             files=[("bin/user", ["bin/user/climate_extremes.py"])],
         )

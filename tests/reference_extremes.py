@@ -1,9 +1,8 @@
-"""Referenz: die Logik der alten Cron-Skripte + alten weather_extremes.py, 1:1 in Python.
+# Copyright (C) 2026 Patrick Okermüller – GPL-3.0-or-later, see LICENSE
+"""Reference implementation: brute force, without any optimisation or cache.
 
-Liest alle Archivwerte und rechnet ohne jede Optimierung genau so wie
-tropennacht_history.py, heatwave_stats.py und _load_current_heatwave()
-(MySQL-Ausdrücke wie DATE(FROM_UNIXTIME(ts)) als lokale Zeit nachgebildet).
-Einzige Anpassung: "jetzt" = now_ts statt Systemuhr, damit vergleichbar.
+Reads all archive values and applies the definitions literally (calendar day = local
+date of the record time). Used by check_extremes.py to verify climate_extremes.
 """
 import datetime
 from collections import defaultdict
@@ -20,14 +19,14 @@ def fmt_temp_c(temp_f):
 
 
 def reference(rows, now_ts):
-    """rows: [(dateTime, outTemp_F)] aller Datensätze mit outTemp, aufsteigend."""
+    """rows: [(dateTime, outTemp_F)] of all records with outTemp, ascending."""
     rows = [(ts, t) for ts, t in rows if ts <= now_ts]
     now = datetime.datetime.fromtimestamp(now_ts)
     today = now.date()
-    local_date = lambda ts: datetime.datetime.fromtimestamp(ts).date()  # DATE(FROM_UNIXTIME())
-    unix = lambda d: int(datetime.datetime.combine(d, datetime.time()).timestamp())  # UNIX_TIMESTAMP()
+    local_date = lambda ts: datetime.datetime.fromtimestamp(ts).date()  # local calendar day
+    unix = lambda d: int(datetime.datetime.combine(d, datetime.time()).timestamp())  # local midnight
 
-    # --- tropennacht_history.py ---
+    # --- tropical nights ---
     start_day = local_date(rows[0][0])
     end_day = today if now.time() >= datetime.time(6, 0) else today - datetime.timedelta(days=1)
     tropnight = []  # (night_date, min_temp, is_trop)
@@ -41,7 +40,7 @@ def reference(rows, now_ts):
             tropnight.append((day, min(vals), 1 if min(vals) >= TEMP_THRESHOLD_F_TROP else 0))
         day += datetime.timedelta(days=1)
 
-    # --- heatwave_stats.py (bis gestern) ---
+    # --- heatwaves (up to yesterday) ---
     daily_max = defaultdict(lambda: None)
     for ts, t in rows:
         d = local_date(ts)
@@ -67,7 +66,7 @@ def reference(rows, now_ts):
     if cl >= MIN_STREAK_LEN:
         events.append((cs, ce, cl, cm))
 
-    # --- weather_extremes.py (alt) ---
+    # --- formatted results ---
     years = [n[0].year for n in tropnight] + [e[0].year for e in events]
     trop, heatwave_count = {}, {}
     if years:
@@ -82,7 +81,7 @@ def reference(rows, now_ts):
 
     warmest_night = {"date": None, "temp_c": None}
     if tropnight:
-        n = max(tropnight, key=lambda x: x[1])  # erstes Maximum = früheste Nacht bei Gleichstand
+        n = max(tropnight, key=lambda x: x[1])  # first maximum = earliest night on a tie
         warmest_night = {"date": n[0].strftime("%d.%m.%Y"), "temp_c": fmt_temp_c(n[1])}
 
     longest_heatwave = {"start_date": None, "end_date": None, "length_days": None, "max_temp_c": None}

@@ -1,17 +1,18 @@
-"""Füllt die weewx-Datenbank mit deterministischen Testdaten (US-Einheiten wie die Station).
+# Copyright (C) 2026 Patrick Okermüller – GPL-3.0-or-later, see LICENSE
+"""Fills the weewx database with deterministic test data (US units).
 
-Zeitraum 01.01.2025 – 15.07.2026 14:00 (fest, damit jede Ausgabe reproduzierbar ist:
-`weectl report run` verwendet den letzten Datensatz als "jetzt").
+Period 2025-01-01 to 2026-07-15 14:00 (fixed, so every result is reproducible:
+`weectl report run` uses the last record as "now").
 
-Eingebaute Szenarien (geprüft in check_extremes.py):
-  * Hitzewellen 2025: 24.–26.06. (3 Tage), 08.–14.07. (7 Tage)
-  * 02.–03.08.2025: nur 2 Hitzetage -> keine Hitzewelle
-  * 10.–15.08.2025 mit Datenlücke am 12.08. -> nur 13.–15.08. zählt
-  * Nacht zum 11.07.2025: Ausreißer genau um 22:00 und 06:00 (Grenzen gehören
-    nicht zum Nachtfenster) -> bleibt Tropennacht
-  * 12.–15.07.2026: laufende Hitzewelle inkl. heute
-  * Gewitter gestern 17–18 Uhr (Regen-Diagramm)
-Aufruf: python seed.py /data/weewx.conf
+Built-in scenarios (checked in check_extremes.py):
+  * Heatwaves 2025: 06-24..06-26 (3 days), 07-08..07-14 (7 days)
+  * 2025-08-02..08-03: only 2 hot days -> no heatwave
+  * 2025-08-10..08-15 with a data gap on 08-12 -> only 08-13..08-15 counts
+  * Night before 2025-07-11: outliers exactly at 22:00 and 06:00 (the boundaries
+    are not part of the night window) -> stays a tropical night
+  * 2026-07-12..07-15: current heatwave including today
+  * Thunderstorm yesterday 17-18 h (rain)
+Usage: python seed.py <weewx.conf>
 """
 import math
 import random
@@ -30,7 +31,7 @@ START = date(2025, 1, 1)
 END = int(datetime(2026, 7, 15, 14, 0, tzinfo=TZ).timestamp())
 INTERVAL = 300
 
-# Temperatur-Aufschlag je Tag (°C) für die Szenarien
+# Temperature bump per day (°C) for the scenarios
 HEAT = {}
 for first, last, bump in [
     ((2025, 6, 24), (2025, 6, 26), 8.5),
@@ -45,12 +46,12 @@ for first, last, bump in [
         d += timedelta(days=1)
 
 GAP_DAY = date(2025, 8, 12)
-BOUNDARY_NIGHT = date(2025, 7, 11)  # Ausreißer am 10.07. 22:00 und 11.07. 06:00
+BOUNDARY_NIGHT = date(2025, 7, 11)  # outliers on 07-10 22:00 and 07-11 06:00
 
 
 def daily_mean(d, anomaly):
     doy = d.timetuple().tm_yday
-    # Sommer-Mittel max. ~20 °C: ohne Szenario-Aufschlag bleibt Tmax < 30 °C
+    # summer mean max ~20 °C: without a scenario bump Tmax stays < 30 °C
     return 9.0 - 11.0 * math.cos(2 * math.pi * (doy - 15) / 365) + anomaly + HEAT.get(d, 0.0)
 
 
@@ -59,7 +60,7 @@ def records():
     end_dt = datetime.fromtimestamp(END, TZ)
     yesterday = end_dt.date() - timedelta(days=1)
 
-    # Tagesanomalien vorab (glatter Zufallsverlauf), an Hitzetagen neutral
+    # daily anomalies in advance (smooth random walk), neutral on hot days
     anomaly, a = {}, 0.0
     d = START - timedelta(days=1)
     while d <= end_dt.date():
@@ -76,13 +77,13 @@ def records():
             continue
         hour = lt.hour + lt.minute / 60
 
-        # Tagesgang: Minimum ~05 Uhr, Maximum ~15 Uhr; vor 05 Uhr gilt noch der Vortag
+        # diurnal cycle: minimum ~05 h, maximum ~15 h; before 05 h the previous day applies
         diurnal = -math.cos((hour - 3) / 24 * 2 * math.pi)
         base_day = day - timedelta(days=1) if hour < 5 else day
         mean = daily_mean(base_day, anomaly.get(base_day, 0.0))
         temp = mean + 6.5 * diurnal + rnd.uniform(-0.3, 0.3)
 
-        # Grenzfall: Werte genau um 22:00 und 06:00 liegen außerhalb des Nachtfensters
+        # edge case: values exactly at 22:00 and 06:00 are outside the night window
         if (day == BOUNDARY_NIGHT - timedelta(days=1) and lt.hour == 22 and lt.minute == 0) or \
            (day == BOUNDARY_NIGHT and lt.hour == 6 and lt.minute == 0):
             temp = 15.0
@@ -119,7 +120,7 @@ def records():
             "windchill": wxf.windchillMetricWX(temp, wind), "appTemp": wxf.apptempC(temp, hum, wind),
             "inTemp": 23.5, "inHumidity": 45.0,
         }
-        yield weewx.units.to_US(rec)  # die echte Station speichert in US-Einheiten
+        yield weewx.units.to_US(rec)  # many stations store US units
         ts += INTERVAL
 
 
@@ -127,8 +128,8 @@ def main():
     _, config_dict = weecfg.read_config(sys.argv[1])
     with weewx.manager.open_manager_with_config(config_dict, "wx_binding", initialize=True) as db:
         db.addRecord(records())
-        print(f"Testdaten {START} bis {datetime.fromtimestamp(END, TZ)} geschrieben "
-              f"(letzter Datensatz: {db.lastGoodStamp()}, Einheiten: US)")
+        print(f"Test data {START} to {datetime.fromtimestamp(END, TZ)} written "
+              f"(last record: {db.lastGoodStamp()}, units: US)")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+#if $current_heatwave.active
+Heatwave: day $current_heatwave.length_days, max so far $current_heatwave.max_temp_c °C
+#end if
+Tropical nights $current.dateTime.format("%Y"): $trop.get($current.dateTime.format("%Y"), 0)
+Heatwaves per year: $heatwave_count
+Longest heatwave: $longest_heatwave.start_date – $longest_heatwave.end_date ($longest_heatwave.length_days days)
+Warmest night: $warmest_night.date, $warmest_night.temp_c °C
+Last rain: $last_rain.format("%Y-%m-%d %H:%M") ($time_since_last_rain.long_form)
+Heatwaves (numbers): $len($extremes.heatwaves)

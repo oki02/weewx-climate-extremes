@@ -1,92 +1,137 @@
 # weewx-climate-extremes
 
-Search-list extension for [WeeWX](https://weewx.com) 5: **hot days, heatwaves, tropical nights
-and time of last rain** as Cheetah tags. Computed directly from the regular WeeWX database
-(SQLite or MySQL): no cron jobs, no extra tables, no passwords.
+[![Test](https://github.com/oki02/weewx-climate-extremes/actions/workflows/test.yml/badge.svg)](https://github.com/oki02/weewx-climate-extremes/actions/workflows/test.yml)
+
+Search list extension for [WeeWX](https://weewx.com): **hot days, heatwaves, tropical nights and
+the time of the last rain** as Cheetah tags for your skin.
+
+- Computed from the regular WeeWX database (SQLite or MySQL/MariaDB): no cron jobs, no extra
+  tables, no passwords.
+- Fast: daily summaries are used as a pre-filter, completed days are cached on disk. A report
+  that runs every minute only looks at the last few days.
+- Lazy: nothing is computed unless a template uses one of the tags.
 
 *Deutsch:* Hitzetage, Hitzewellen, Tropennächte und letzter Regen als Tags für weewx-Skins.
+Die formatierten Tags liefern deutsche Zahlen- und Datumsformate (siehe unten).
+
+## Requirements
+
+- WeeWX 5 (tested with 5.6)
+- Python 3.7 or later (tested with 3.11 and 3.13)
+- `outTemp` and `rain` in the archive (standard schema)
 
 ## Installation
 
 ```sh
-weectl extension install https://github.com/oki02/weewx-climate-extremes/archive/refs/heads/main.zip
-# oder aus einem geklonten Ordner:
-weectl extension install /pfad/zu/weewx-climate-extremes
+weectl extension install https://github.com/oki02/weewx-climate-extremes/archive/refs/tags/v1.0.0.zip
 ```
 
-Dann im Skin (`skin.conf`) eintragen:
+Then add the extensions to your skin's `skin.conf`:
 
 ```ini
 [CheetahGenerator]
     search_list_extensions = user.climate_extremes.ClimateExtremes, user.climate_extremes.LastRain
 ```
 
-Ein Neustart von weewx ist nur nötig, wenn weewxd den Report erzeugt (nicht bei `weectl report run`).
+Both are independent; list only the one you need. Restart WeeWX if `weewxd` generates the report.
 
-## Definitionen
+Uninstall: `weectl extension uninstall climate-extremes`
 
-| Begriff | Definition |
+## Definitions
+
+| Term | Definition |
 |---|---|
-| Hitzetag | Kalendertag mit Höchstwert ≥ 30 °C |
-| Hitzewelle | ≥ 3 Hitzetage direkt hintereinander (ein Tag ohne Daten unterbricht), nur abgeschlossene Tage; Jahr = Startjahr |
-| Laufende Hitzewelle | Hitzetage rückwärts ab gestern + heute, wenn das bisherige Maximum schon ≥ 30 °C; aktiv ab 3 Tagen |
-| Tropennacht | Tiefstwert zwischen 22 und 6 Uhr (Grenzen ausgeschlossen) ≥ 20 °C; Jahr = Jahr des Morgens |
+| Hot day | Calendar day (local time) with a maximum temperature ≥ 30 °C |
+| Heatwave | At least 3 consecutive hot days; a day without data breaks the run. Only completed days count; the year is the year of the first day |
+| Current heatwave | Hot days counted back from yesterday, plus today if today's maximum so far is already ≥ 30 °C; active from 3 days on |
+| Tropical night | Minimum temperature between 22:00 and 06:00 (boundaries excluded) ≥ 20 °C; counts once 06:00 is reached; the year is the year of the morning |
+
+The thresholds are fixed in this version.
 
 ## Tags
 
-**`ClimateExtremes`**
+### `ClimateExtremes`
 
-| Tag | Inhalt |
+Formatted values (German format: decimal comma, dates as `DD.MM.YYYY`):
+
+| Tag | Content |
 |---|---|
-| `$trop` | Tropennächte je Jahr, z. B. `{"2025": 12}` |
-| `$heatwave_count` | Hitzewellen je Jahr |
-| `$warmest_night` | `{date: "TT.MM.JJJJ", temp_c: "22,4"}` |
-| `$longest_heatwave` | `{start_date, end_date, length_days, max_temp_c}` |
-| `$current_heatwave` | `{active, start_date, length_days, max_temp_c, today_included}` |
-| `$extremes` | alles als Zahlen und ISO-Daten (für JSON), inkl. Liste aller Hitzewellen |
+| `$trop` | Tropical nights per year, e.g. `{'2025': 12, '2026': 3}` |
+| `$heatwave_count` | Heatwaves per year |
+| `$warmest_night` | `date`, `temp_c` |
+| `$longest_heatwave` | `start_date`, `end_date`, `length_days`, `max_temp_c` |
+| `$current_heatwave` | `active`, `start_date`, `length_days`, `max_temp_c`, `today_included` |
 
-Die ersten fünf Tags liefern deutsch formatierte Strings (Komma als Dezimaltrennzeichen).
+Plain numbers and ISO dates, for JSON or your own formatting:
 
-**`LastRain`**
-
-| Tag | Inhalt |
+| Tag | Content |
 |---|---|
-| `$last_rain` | Zeitpunkt des letzten Archivdatensatzes mit Regen, z. B. `$last_rain.format("%d.%m.%Y %H:%M")` |
-| `$time_since_last_rain` | Dauer seitdem (bis zum Report-Zeitpunkt), z. B. `$time_since_last_rain.long_form` |
+| `$extremes.tropical_nights` | `{'2025': 12, ...}` |
+| `$extremes.heatwave_count` | `{'2025': 3, ...}` |
+| `$extremes.heatwaves` | list of `{start, end, days, max_c}` |
+| `$extremes.warmest_night` | `{date, min_c}` or `None` |
+| `$extremes.longest_heatwave` | `{start, end, days, max_c}` or `None` |
+| `$extremes.current_heatwave` | `{start, days, max_c, today_included}` or `None` |
 
-Beispiel:
+Temperatures in `$extremes` are in °C.
+
+### `LastRain`
+
+| Tag | Content |
+|---|---|
+| `$last_rain` | Time of the last archive record with rain (a normal WeeWX time value) |
+| `$time_since_last_rain` | Time from then until the report time (a WeeWX time delta) |
+
+### Example
 
 ```
 #if $current_heatwave.active
-Hitzewelle: Tag $current_heatwave.length_days, bisher bis $current_heatwave.max_temp_c °C
+Heatwave: day $current_heatwave.length_days, max so far $current_heatwave.max_temp_c °C
 #end if
-Tropennächte $current.dateTime.format("%Y"): $trop.get($current.dateTime.format("%Y"), 0)
-Letzter Regen: $last_rain ($time_since_last_rain.long_form)
+Tropical nights $current.dateTime.format("%Y"): $trop.get($current.dateTime.format("%Y"), 0)
+Longest heatwave: $longest_heatwave.start_date – $longest_heatwave.end_date ($longest_heatwave.length_days days)
+Warmest night: $warmest_night.date, $warmest_night.temp_c °C
+Last rain: $last_rain.format("%Y-%m-%d %H:%M") ($time_since_last_rain.long_form)
 ```
 
-## Geschwindigkeit und Cache
+Output:
 
-Tageszusammenfassungen dienen als Vorfilter, nur Kandidaten werden exakt aus dem Archiv
-berechnet. Werte abgeschlossener Tage landen in `climate_extremes_cache.json` (im
-`SQLITE_ROOT`-Ordner von weewx). Löschen = einmal alles neu rechnen. Anderer Ort:
+```
+Heatwave: day 4, max so far 36,8 °C
+Tropical nights 2026: 3
+Longest heatwave: 08.07.2025 – 14.07.2025 (7 days)
+Warmest night: 14.07.2025, 23,3 °C
+Last rain: 2026-07-14 17:55 (0 days, 20 hours, 5 minutes)
+```
+
+## Cache
+
+Values of completed days are stored in `climate_extremes_cache.json` in the `SQLITE_ROOT`
+directory of WeeWX (otherwise `WEEWX_ROOT` or the temp directory). Delete it to recompute
+everything once. To use another location, add to `skin.conf`:
 
 ```ini
 [ClimateExtremes]
     cache_file = /var/lib/weewx/climate_extremes_cache.json
 ```
 
-Berechnet wird erst, wenn ein Template einen der Tags tatsächlich verwendet.
-
 ## Tests
 
 ```sh
 docker build -f tests/Dockerfile -t climate-extremes-test . && docker run --rm climate-extremes-test
-# oder mit installiertem weewx:  sh tests/run.sh
+# or, with WeeWX installed:  sh tests/run.sh
 ```
 
-Die Tests erzeugen eine Simulator-Station mit festen Testdaten (Hitzewellen, Datenlücke,
-Grenzwerte um 22/6 Uhr …) und vergleichen das Ergebnis mit einer einfachen Referenzrechnung.
+The tests create a simulator station with fixed test data (heatwaves, a data gap, values exactly
+at 22:00 and 06:00, a heatwave in progress) and compare the results with a brute-force reference
+implementation. They also install the extension from a zip, render the example above and
+uninstall it again.
 
-## Lizenz
+## Issues
 
-GPL-3.0-or-later, siehe [LICENSE](LICENSE). © 2026 Patrick Okermüller
+Please report problems and ideas at
+[github.com/oki02/weewx-climate-extremes/issues](https://github.com/oki02/weewx-climate-extremes/issues).
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). © 2026 Patrick Okermüller

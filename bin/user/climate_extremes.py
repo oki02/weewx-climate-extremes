@@ -1,54 +1,55 @@
-"""weewx extension "climate-extremes": Hitzetage, Hitzewellen, Tropennächte, letzter Regen.
+"""weewx extension "climate-extremes": hot days, heatwaves, tropical nights and last rain.
 
 Copyright (C) 2026 Patrick Okermüller
+
 This program is free software: you can redistribute it and/or modify it under the terms of the
 GNU General Public License as published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version. See LICENSE.
+License, or (at your option) any later version. This program is distributed in the hope that it
+will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the file LICENSE for details.
 
-Zwei Search-List-Erweiterungen für Cheetah-Skins (skin.conf → [CheetahGenerator]):
+Two search list extensions for Cheetah skins (skin.conf, section [CheetahGenerator]):
 
     search_list_extensions = user.climate_extremes.ClimateExtremes, user.climate_extremes.LastRain
 
-ClimateExtremes rechnet direkt über die normale weewx-Datenbankverbindung (SQLite oder MySQL):
-kein Passwort, keine Zusatztabellen, keine Cronjobs.
+Everything is computed through the regular weewx database connection (SQLite or MySQL/MariaDB):
+no passwords, no extra tables, no cron jobs.
 
-Definitionen:
-  Tropennacht  Nacht zum Tag D = (D-1 22:00, D 06:00), Grenzen ausgeschlossen.
-               Tropennacht, wenn MIN(outTemp) im Fenster >= 20 °C.
-               Nächte zählen erst, wenn D 06:00 erreicht ist. Jahr = Jahr von D.
-  Hitzetag     Kalendertag (lokale Zeit, [00:00, 24:00)) mit MAX(outTemp) >= 30 °C.
-  Hitzewelle   >= 3 Hitzetage direkt hintereinander (ein Tag ohne Daten
-               unterbricht). Nur abgeschlossene Tage (bis gestern). Jahr = Startjahr.
-  Laufende     Hitzetage rückwärts ab gestern (max. 30 Tage) + heute, falls das
-  Hitzewelle   bisherige Tagesmaximum schon >= 30 °C; aktiv ab 3 Tagen.
+Definitions (ClimateExtremes):
+  Hot day           Calendar day (local time, [00:00, 24:00)) with MAX(outTemp) >= 30 °C.
+  Heatwave          >= 3 consecutive hot days (a day without data breaks the run).
+                    Only completed days (up to yesterday). Year = year of the first day.
+  Current heatwave  Hot days counted backwards from yesterday (max. 30 days), plus today
+                    if today's maximum so far is already >= 30 °C. Active from 3 days on.
+  Tropical night    Night before day D = (D-1 22:00, D 06:00), boundaries excluded.
+                    Tropical if MIN(outTemp) in that window >= 20 °C. A night counts
+                    once D 06:00 has been reached. Year = year of D.
 
-Verhalten:
-  * "Jetzt" ist der Zeitpunkt des Reports (timespan.stop), nicht die Uhr.
-    Dadurch sind Reports reproduzierbar (Tests, Nachgenerieren).
-  * Wärmste Nacht bei exakt gleichem Minimum: die frühere Nacht.
-  * Werte abgeschlossener Tage/Nächte werden gecacht: im Speicher und
-    zusätzlich in einer kleinen Datei (climate_extremes_cache.json, im
-    SQLITE_ROOT-Ordner von weewx; per skin.conf [ClimateExtremes] cache_file
-    änderbar). So muss auch ein Report, der jede Minute als eigener Prozess
-    läuft (weectl report run), nur die letzten Tage abfragen.
-    Datei löschen = einmal alles neu berechnen.
-  * Berechnet wird erst, wenn ein Template einen der Tags wirklich verwendet
-    (sonst kostet die Erweiterung nichts).
+Behaviour:
+  * "Now" is the time of the report (timespan.stop), not the wall clock, so reports
+    are reproducible (tests, regenerating old reports).
+  * Warmest night with exactly the same minimum: the earlier night wins.
+  * Values of completed days/nights are cached in memory and in a small file
+    (climate_extremes_cache.json in the SQLITE_ROOT directory of weewx; can be changed
+    with skin.conf [ClimateExtremes] cache_file). A report that runs as its own process
+    every minute (weectl report run) therefore only queries the last few days.
+    Delete the file to recompute everything once.
+  * Nothing is computed until a template actually uses one of the tags.
 
-Geschwindigkeit: Die Tageszusammenfassungen (archive_day_outTemp) dienen nur
-als Vorfilter. Ihr Maximum ist >= jedem Archivwert (es enthält ggf. LOOP-
-Spitzen), daher kann ein Tag/eine Nacht mit zu niedrigem Tagesmaximum sicher
-übersprungen werden. Alle Kandidaten werden exakt aus der archive-Tabelle berechnet.
+Speed: the daily summaries (archive_day_outTemp) are used as a pre-filter only. Their
+maximum is >= every archive value (it may include LOOP peaks), so a day or night whose
+summary maximum is too low can be skipped safely. All candidates are computed exactly
+from the archive table.
 
-Tags von ClimateExtremes (formatierte Strings, deutsch):
+Tags of ClimateExtremes (formatted strings: German number/date format, e.g. "22,4", "11.07.2025"):
   $trop, $heatwave_count, $warmest_night, $longest_heatwave, $current_heatwave
-Zahlen (z. B. für JSON):
+Plain numbers and ISO dates (e.g. for JSON):
   $extremes
-Tags von LastRain:
-  $last_rain             Zeitpunkt des letzten Archivdatensatzes mit Regen (ValueHelper, group_time)
-  $time_since_last_rain  Dauer seitdem bis zum Report-Zeitpunkt (ValueHelper, group_deltatime)
+Tags of LastRain:
+  $last_rain             Time of the last archive record with rain > 0 (ValueHelper, group_time)
+  $time_since_last_rain  Time from then until the report time (ValueHelper, group_deltatime)
 
-Installation: weectl extension install <Ordner oder Zip dieses Repos>
+Installation: weectl extension install <directory, zip or URL of this repository>
 """
 
 import datetime
@@ -71,8 +72,8 @@ TROPICAL_C = 20.0
 MIN_STREAK_LEN = 3
 LOOKBACK_DAYS = 30
 
-# Cache für abgeschlossene Tage/Nächte, lebt so lange wie der weewxd-Prozess.
-# Schlüssel: (Datenbank-ID, Art, Datum) -> Wert in Datenbankeinheiten
+# Cache of completed days/nights; lives as long as the process (weewxd or weectl).
+# Key: (database id, kind, date) -> value in database units
 _CACHE = {}
 _DISK_VERSION = 1
 _disk_loaded = set()
@@ -83,7 +84,7 @@ def _disk_key(db_id, unit):
 
 
 def _load_disk(path, db_id, unit):
-    """Werte abgeschlossener Tage aus der Cache-Datei in _CACHE übernehmen (einmal je Prozess)."""
+    """Load values of completed days from the cache file into _CACHE (once per process)."""
     if not path or (path, db_id) in _disk_loaded:
         return
     _disk_loaded.add((path, db_id))
@@ -99,12 +100,12 @@ def _load_disk(path, db_id, unit):
             _CACHE.setdefault((db_id, "night_min", datetime.date.fromisoformat(day)), tuple(v))
     except FileNotFoundError:
         pass
-    except Exception as e:  # kaputte Datei → einfach neu berechnen
-        log.info("climate_extremes: Cache-Datei %s ignoriert: %s", path, e)
+    except Exception as e:  # broken file: simply recompute
+        log.info("climate_extremes: ignoring cache file %s: %s", path, e)
 
 
 def _save_disk(path, db_id, unit):
-    """_CACHE (nur abgeschlossene Tage) atomar in die Cache-Datei schreiben."""
+    """Write _CACHE (completed days only) atomically to the cache file."""
     if not path:
         return
     try:
@@ -125,16 +126,16 @@ def _save_disk(path, db_id, unit):
             json.dump(data, f, separators=(",", ":"))
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)
-    except Exception as e:  # nie den Report abbrechen
-        log.info("climate_extremes: Cache-Datei %s nicht geschrieben: %s", path, e)
+    except Exception as e:  # never abort the report
+        log.info("climate_extremes: cache file %s not written: %s", path, e)
 
 
 # --------------------------------------------------------------------------
-# Hilfsfunktionen
+# Helpers
 # --------------------------------------------------------------------------
 
 def _midnight_ts(day):
-    """Unix-Zeit für lokale Mitternacht des Datums (wie UNIX_TIMESTAMP(DATE) in MySQL)."""
+    """Unix time of local midnight of the date."""
     return int(time.mktime(day.timetuple()))
 
 
@@ -143,14 +144,14 @@ def _at_ts(day, hour):
 
 
 def _fmt_de(temp_c):
-    """Wie im Original: eine Nachkommastelle, Komma als Dezimaltrennzeichen."""
+    """One decimal, comma as decimal separator (German format)."""
     return f"{temp_c:.1f}".replace(".", ",")
 
 
 def find_heatwaves(days):
-    """Hitzewellen aus [(date, ist_hitzetag, tagesmax)] (aufsteigend sortiert).
+    """Heatwaves from [(date, is_hot_day, day_max)] (sorted ascending).
 
-    Gibt [(start, ende, länge, max)] zurück. Logik identisch zu heatwave_stats.py.
+    Returns [(start, end, length, max)].
     """
     events = []
     start = end = cur_max = None
@@ -177,7 +178,7 @@ def find_heatwaves(days):
 
 
 # --------------------------------------------------------------------------
-# Berechnung
+# Computation
 # --------------------------------------------------------------------------
 
 class _Calculator:
@@ -192,19 +193,19 @@ class _Calculator:
         self.hot = self._from_c(HOT_C)
         self.tropical = self._from_c(TROPICAL_C)
 
-        # Vorfilter: Tagesmaximum je lokalem Kalendertag aus der Tageszusammenfassung
+        # Pre-filter: maximum per local calendar day from the daily summary
         self.summary_max = {}
         for ts, mx in dbm.genSql("SELECT dateTime, max FROM archive_day_outTemp WHERE max IS NOT NULL"):
             self.summary_max[datetime.date.fromtimestamp(ts)] = mx
 
-    # Einheiten ------------------------------------------------------------
+    # Units ----------------------------------------------------------------
     def _from_c(self, value_c):
         return weewx.units.convert((value_c, "degree_C", "group_temperature"), self.unit)[0]
 
     def to_c(self, value):
         return weewx.units.convert((value, self.unit, "group_temperature"), "degree_C")[0]
 
-    # Exakte Werte aus dem Archiv (mit Cache für abgeschlossene Zeiträume) --
+    # Exact values from the archive (cached for completed periods) ---------
     def _cached(self, kind, day, complete, fn):
         key = (self.db_id, kind, day)
         if key in _CACHE:
@@ -215,7 +216,7 @@ class _Calculator:
         return value
 
     def day_max(self, day):
-        """MAX(outTemp) im lokalen Kalendertag [00:00, 24:00) bzw. bis jetzt."""
+        """MAX(outTemp) in the local calendar day [00:00, 24:00), or until now."""
         start = _midnight_ts(day)
         stop = min(_midnight_ts(day + datetime.timedelta(days=1)), self.now_ts + 1)
         complete = day < self.today - datetime.timedelta(days=1)
@@ -224,7 +225,7 @@ class _Calculator:
             (start, stop))[0])
 
     def night_min(self, day):
-        """(MIN(outTemp), Anzahl) in (D-1 22:00, D 06:00)."""
+        """(MIN(outTemp), count) in (D-1 22:00, D 06:00)."""
         start = _at_ts(day - datetime.timedelta(days=1), 22)
         stop = _at_ts(day, 6)
         complete = day < self.today - datetime.timedelta(days=1)
@@ -233,25 +234,24 @@ class _Calculator:
             (start, stop))))
 
     def upper_bound(self, *days):
-        """Obere Schranke für alle Archivwerte der Kalendertage `days`.
+        """Upper bound for all archive values of the calendar days `days`.
 
-        Der Datensatz um 00:00 Uhr gehört in weewx zur Zusammenfassung des
-        Vortags, im Original (DATE(FROM_UNIXTIME)) aber zum neuen Tag – daher
-        wird der Vortag immer mit einbezogen.
+        In weewx the record stamped 00:00 belongs to the summary of the previous day,
+        while a calendar day here starts at 00:00, so the previous day is always included.
         """
         values = [self.summary_max.get(d - datetime.timedelta(days=k)) for d in days for k in (0, 1)]
         values = [v for v in values if v is not None]
         return max(values) if values else None
 
     def is_hot(self, day):
-        """(ist_hitzetag, exaktes_max). Vorfilter über die Tageszusammenfassung."""
+        """(is_hot_day, exact_max). Pre-filtered with the daily summary."""
         smax = self.upper_bound(day)
         if smax is None or smax < self.hot:
             return False, None
         mx = self.day_max(day)
         return (mx is not None and mx >= self.hot), mx
 
-    # Auswertungen ---------------------------------------------------------
+    # Results --------------------------------------------------------------
     def heatwaves(self):
         yesterday = self.today - datetime.timedelta(days=1)
         days = []
@@ -284,11 +284,11 @@ class _Calculator:
         }
 
     def nights(self):
-        """Tropennächte je Jahr und wärmste Nacht.
+        """Tropical nights per year and the warmest night.
 
-        Obergrenze einer Nacht = größtes Tagesmaximum der berührten Tage
-        (das Nachtminimum kann nicht darüber liegen). Nächte werden absteigend nach Obergrenze exakt berechnet, bis
-        die Obergrenze weder Tropennacht noch neue wärmste Nacht erlaubt.
+        Upper bound of a night = largest daily maximum of the days it touches (the night
+        minimum cannot be higher). Nights are computed exactly in descending order of their
+        upper bound until the bound allows neither a tropical night nor a new warmest night.
         """
         if not self.summary_max:
             return {}, None
@@ -314,7 +314,7 @@ class _Calculator:
                 continue
             if mn >= self.tropical:
                 count[day.year] = count.get(day.year, 0) + 1
-            # Gleichstand: frühere Nacht (im alten SQL ohne festgelegte Reihenfolge)
+            # Tie: the earlier night wins
             if warmest is None or mn > warmest[0] or (mn == warmest[0] and day < warmest[1]):
                 warmest = (mn, day)
 
@@ -324,7 +324,7 @@ class _Calculator:
 
 
 def compute(dbm, now_ts, cache_file=None):
-    """Berechnet alle Werte. Gibt das Search-List-Dict zurück."""
+    """Compute all values. Returns the search list dict."""
     calc = _Calculator(dbm, now_ts)
     _load_disk(cache_file, calc.db_id, calc.unit)
     cached_before = len(_CACHE)
@@ -344,7 +344,7 @@ def compute(dbm, now_ts, cache_file=None):
     longest = max(events, key=lambda e: (e[2], e[3]), default=None)
     c = calc.to_c
 
-    # --- Legacy-Tags (gleiche Schlüssel und Formate wie das Original) ---
+    # --- Formatted tags (German number/date format) ---
     legacy = {
         "trop": {str(y): nights.get(y, 0) for y in sorted(years)},
         "heatwave_count": {str(y): heat_count[y] for y in sorted(years)},
@@ -367,7 +367,7 @@ def compute(dbm, now_ts, cache_file=None):
             "today_included": current["today_included"],
         }
 
-    # --- Zahlen für /v2/stats.json ---
+    # --- Plain numbers and ISO dates (e.g. for JSON) ---
     legacy["extremes"] = {
         "tropical_nights": {str(y): nights.get(y, 0) for y in sorted(years)},
         "heatwave_count": {str(y): heat_count[y] for y in sorted(years)},
@@ -402,7 +402,7 @@ TAGS = ("trop", "heatwave_count", "warmest_night", "longest_heatwave", "current_
 
 
 class _LazyResult(dict):
-    """Verhält sich für Cheetah wie das Ergebnis-Dict, rechnet aber erst beim ersten Zugriff auf einen Tag."""
+    """Behaves like the result dict for Cheetah, but computes only on first access to a tag."""
 
     def __init__(self, load):
         dict.__init__(self)
@@ -448,7 +448,7 @@ class _LazyResult(dict):
 
 
 def _default_cache_file(config_dict):
-    """climate_extremes_cache.json im SQLITE_ROOT-Ordner (beschreibbar für weewx), sonst Temp-Ordner."""
+    """climate_extremes_cache.json in the SQLITE_ROOT directory (writable by weewx), else WEEWX_ROOT, else the temp directory."""
     try:
         root = config_dict.get("WEEWX_ROOT", "")
         sqlite_root = config_dict.get("DatabaseTypes", {}).get("SQLite", {}).get("SQLITE_ROOT", "")
@@ -461,7 +461,7 @@ def _default_cache_file(config_dict):
 
 
 class ClimateExtremes(SearchList):
-    """Hitzetage, Hitzewellen und Tropennächte (Tags siehe Modulbeschreibung)."""
+    """Hot days, heatwaves and tropical nights (tags: see module docstring)."""
 
     def __init__(self, generator):
         SearchList.__init__(self, generator)
@@ -471,8 +471,8 @@ class ClimateExtremes(SearchList):
         self._cache_file = opts.get("cache_file") or _default_cache_file(getattr(generator, "config_dict", {}))
 
     def get_extension_list(self, timespan, db_lookup):
-        # Wird pro Template aufgerufen – je Report-Zeitpunkt nur einmal rechnen, und erst wenn ein
-        # Template einen der Tags verwendet
+        # Called once per template: compute only once per report time, and only when a
+        # template uses one of the tags
         if self._stop != timespan.stop:
             stop = timespan.stop
 
@@ -480,10 +480,10 @@ class ClimateExtremes(SearchList):
                 t0 = time.time()
                 try:
                     result = compute(db_lookup(), stop, self._cache_file)
-                    log.debug("climate_extremes: berechnet in %.2f s", time.time() - t0)
+                    log.debug("climate_extremes: computed in %.2f s", time.time() - t0)
                     return result
-                except Exception as e:  # nie den ganzen Report abbrechen
-                    log.error("climate_extremes: Fehler bei der Berechnung: %s", e)
+                except Exception as e:  # never abort the whole report
+                    log.error("climate_extremes: computation failed: %s", e)
                     return _empty()
 
             self._result = _LazyResult(load)
@@ -491,15 +491,15 @@ class ClimateExtremes(SearchList):
         return [self._result]
 
 
-# Spätester Zeitpunkt eines Archivdatensatzes, der noch zum Tag gehört: 25 h (Umstellung auf Winterzeit)
+# Latest archive timestamp that still belongs to a day: 25 h (day of the switch from DST)
 _DAY_WINDOW = 25 * 3600
 
 
 def last_rain_ts(dbm, stop_ts):
-    """Zeitstempel des letzten Archivdatensatzes mit rain > 0 bis stop_ts, sonst None.
+    """Timestamp of the last archive record with rain > 0 up to stop_ts, else None.
 
-    Die Tageszusammenfassung (archive_day_rain) findet den Tag, die archive-Tabelle dann den
-    genauen Datensatz – so wird nie das ganze Archiv durchsucht.
+    The daily summary (archive_day_rain) finds the day, the archive table then the exact
+    record, so the whole archive is never scanned.
     """
     day = dbm.getSql("SELECT MAX(dateTime) FROM archive_day_rain WHERE sum > 0 AND dateTime <= ?",
                      (stop_ts,))[0]
@@ -510,14 +510,14 @@ def last_rain_ts(dbm, stop_ts):
 
 
 class LastRain(SearchList):
-    """$last_rain und $time_since_last_rain (siehe Modulbeschreibung)."""
+    """$last_rain and $time_since_last_rain (see module docstring)."""
 
     def get_extension_list(self, timespan, db_lookup):
         stop = timespan.stop
         try:
             ts = last_rain_ts(db_lookup(), stop)
         except Exception as e:  # nie den ganzen Report abbrechen
-            log.error("climate_extremes: letzter Regen nicht ermittelbar: %s", e)
+            log.error("climate_extremes: last rain not available: %s", e)
             ts = None
         fmt = dict(formatter=self.generator.formatter, converter=self.generator.converter)
         return [{
